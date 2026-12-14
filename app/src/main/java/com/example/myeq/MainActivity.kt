@@ -116,78 +116,83 @@ private fun readConnectedAudioDevices(
         onResult("Bluetooth is unavailable")
         return
     }
-
     if (!adapter.isEnabled) {
         onResult("Bluetooth is switched off")
         return
     }
 
     val names = linkedSetOf<String>()
-    var completed = 0
+    val completedProfiles = mutableSetOf<Int>()
     var resultSent = false
-
     val mainHandler = Handler(Looper.getMainLooper())
 
-    fun finishOne() {
-        completed++
-
-        if (completed >= 2 && !resultSent) {
+    fun finishProfile(profile: Int) {
+        if (resultSent || !completedProfiles.add(profile)) return
+        if (completedProfiles.size == 2) {
             resultSent = true
-
+            mainHandler.removeCallbacks(timeout)
             val result = if (names.isEmpty()) {
                 "No connected audio device detected"
             } else {
                 names.joinToString(", ")
             }
-
-            mainHandler.post {
-                onResult(result)
-            }
+            mainHandler.post { onResult(result) }
         }
     }
 
-    val listener = object : BluetoothProfile.ServiceListener {
+    val timeout = Runnable {
+        if (!resultSent) {
+            resultSent = true
+            val result = if (names.isEmpty()) {
+                "Bluetooth check timed out"
+            } else {
+                names.joinToString(", ")
+            }
+            onResult(result)
+        }
+    }
+    mainHandler.postDelayed(timeout, 5_000L)
 
-        override fun onServiceConnected(
-            profile: Int,
-            proxy: BluetoothProfile
-        ) {
+    val listener = object : BluetoothProfile.ServiceListener {
+        override fun onServiceConnected(profile: Int, proxy: BluetoothProfile) {
+            if (resultSent) {
+                try {
+                    adapter.closeProfileProxy(profile, proxy)
+                } catch (_: Exception) {
+                    // Ignore a late callback after timeout.
+                }
+                return
+            }
+
             try {
                 proxy.connectedDevices.forEach { device ->
                     val name = device.name
-                    if (!name.isNullOrBlank()) {
-                        names.add(name)
-                    }
+                    if (!name.isNullOrBlank()) names.add(name)
                 }
             } catch (_: SecurityException) {
-                // Bluetooth permission was unavailable.
+                // Permission may have been revoked while checking.
             } finally {
-                adapter.closeProfileProxy(profile, proxy)
-                finishOne()
+                try {
+                    adapter.closeProfileProxy(profile, proxy)
+                } catch (_: Exception) {
+                    // Proxy may already have been released.
+                }
+                finishProfile(profile)
             }
         }
 
         override fun onServiceDisconnected(profile: Int) {
-            finishOne()
+            finishProfile(profile)
         }
     }
 
-    listOf(
-        BluetoothProfile.A2DP,
-        BluetoothProfile.HEADSET
-    ).forEach { profile ->
+    listOf(BluetoothProfile.A2DP, BluetoothProfile.HEADSET).forEach { profile ->
         try {
-            val requested = adapter.getProfileProxy(
-                context,
-                listener,
-                profile
-            )
-
-            if (!requested) {
-                finishOne()
+            if (!adapter.getProfileProxy(context, listener, profile)) {
+                finishProfile(profile)
             }
         } catch (_: Exception) {
-            finishOne()
+            finishProfile(profile)
         }
     }
 }
