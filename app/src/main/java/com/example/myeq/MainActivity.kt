@@ -125,6 +125,7 @@ private fun readConnectedAudioDevices(
     val completedProfiles = mutableSetOf<Int>()
     var resultSent = false
     val mainHandler = Handler(Looper.getMainLooper())
+    lateinit var timeout: Runnable
 
     fun finishProfile(profile: Int) {
         if (resultSent || !completedProfiles.add(profile)) return
@@ -140,7 +141,7 @@ private fun readConnectedAudioDevices(
         }
     }
 
-    val timeout = Runnable {
+    timeout = Runnable {
         if (!resultSent) {
             resultSent = true
             val result = if (names.isEmpty()) {
